@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#2b5752"><link rel="manifest" href="manifest.json"><title>HOG Scanner</title>
+<style>
+body{margin:0 auto;max-width:640px;padding:16px;font-family:system-ui,sans-serif;background:#f4f0e8;color:#2a3236}
+input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin:6px 0;border:1px solid #d8d1c3;border-radius:10px}
+input[type=checkbox]{width:auto}
+button{background:#2b5752;color:#fff}
+video{width:100%;border-radius:12px}
+#msg{font-size:1.4rem;font-weight:600;min-height:2em}
+[hidden]{display:none}
+</style></head><body>
+<h2>Hills of Glory Scanner</h2>
+<p id="state"></p>
+<details id="setup"><summary>Device setup</summary>
+  <input id="url" placeholder="Web app address ending in /exec"><input id="key" type="password" placeholder="Device key">
+  <button id="save">Save and download list</button>
+</details>
+<select id="branch"><option>Masantol</option><option>Apalit</option></select>
+<select id="service"></select>
+<input id="date" type="date">
+<button id="cam">Start camera</button>
+<video id="video" playsinline muted hidden></video>
+<p id="msg" role="status"></p>
+<input id="q" placeholder="Search name"><div id="found"></div>
+<details><summary>Add a walk-in first timer</summary>
+  <input id="wn" placeholder="Full name"><input id="wc" type="tel" placeholder="Contact number">
+  <label><input type="checkbox" id="ok"> They agree that we keep these details (parent or guardian if under 18)</label>
+  <button id="walk">Add and mark present</button>
+</details>
+<button id="sync">Sync now</button>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let db, config = {}, roster = {people: [], services: []}, queue = [], syncing = false, last = '';
+const open = () => new Promise((res, rej) => {
+  const r = indexedDB.open('mams', 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('queue', {keyPath: 'scanId'}); };
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+const run = (store, mode, fn) => new Promise((res, rej) => {
+  const t = db.transaction(store, mode), r = fn(t.objectStore(store));
+  t.oncomplete = () => res(r.result);
+  t.onerror = () => rej(t.error);
+});
+const say = t => $('msg').textContent = t;
+const state = () => $('state').textContent = (navigator.onLine ? 'Online' : 'Offline') + ', ' + queue.length + ' waiting to sync, ' + roster.people.length + ' names';
+function services() {
+  const b = $('branch').value;
+  $('service').replaceChildren(...roster.services.filter(s => !s.branch || s.branch === 'Both' || s.branch === b).map(s => new Option(s.name)));
+}
+async function mark(person, walkIn) {
+  const serviceId = $('service').value, date = $('date').value, name = walkIn ? walkIn.name : person.name;
+  if (!serviceId || !date) return say('Choose a service and date first');
+  const personId = walkIn ? 'w:' + crypto.randomUUID() : person.id;
+  if (queue.some(r => r.personId === personId && r.serviceId === serviceId && r.date === date)) return say(name + ' is already recorded');
+  const rec = {scanId: crypto.randomUUID(), personId, walkIn, serviceId, date, branch: $('branch').value};
+  await run('queue', 'readwrite', s => s.put(rec));
+  queue.push(rec);
+  say('Present: ' + name);
+  if (navigator.vibrate) navigator.vibrate(100);
+  state();
+  sync();
+}
+async function sync() {
+  if (syncing || !navigator.onLine || !config.url) return;
+  syncing = true;
+  try {
+    const res = await fetch(config.url, {method: 'POST', body: JSON.stringify({key: config.key, records: queue})});
+    const d = await res.json();
+    if (!d.ok) throw new Error(d.error);
+    for (const id of d.saved) await run('queue', 'readwrite', s => s.delete(id));
+    queue = await run('queue', 'readonly', s => s.getAll());
+    roster = {people: d.people, services: d.services};
+    await run('kv', 'readwrite', s => s.put(roster, 'roster'));
+    const chosen = $('service').value;
+    services();
+    if (chosen) $('service').value = chosen;
+  } catch (e) { say('Not synced: ' + e.message); }
+  syncing = false;
+  state();
+}
+$('save').onclick = async () => {
+  config = {url: $('url').value.trim(), key: $('key').value.trim()};
+  await run('kv', 'readwrite', s => s.put(config, 'config'));
+  await sync();
+  if (roster.people.length) { $('setup').open = false; say('Ready'); }
+};
+$('sync').onclick = sync;
+$('branch').onchange = services;
+$('q').oninput = () => {
+  const q = $('q').value.toLowerCase();
+  $('found').replaceChildren(...(q.length < 2 ? [] : roster.people.filter(p => p.name.toLowerCase().includes(q)).slice(0, 8)).map(p => {
+    const b = document.createElement('button');
+    b.textContent = p.name + (p.branch ? ' (' + p.branch + ')' : '');
+    b.onclick = () => { mark(p); $('q').value = ''; $('found').replaceChildren(); };
+    return b;
+  }));
+};
+$('walk').onclick = async () => {
+  if (!$('wn').value.trim() || !$('ok').checked) return say('Enter a name and tick the consent box');
+  await mark(null, {name: $('wn').value.trim(), contact: $('wc').value.trim()});
+  $('wn').value = $('wc').value = '';
+  $('ok').checked = false;
+};
+$('cam').onclick = async () => {
+  const v = $('video'), c = document.createElement('canvas'), x = c.getContext('2d', {willReadFrequently: true});
+  try { v.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment'}}); }
+  catch (e) { return say('Camera not available: ' + e.message); }
+  v.hidden = false; $('cam').hidden = true;
+  await v.play();
+  setInterval(() => {
+    if (!v.videoWidth) return;
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    x.drawImage(v, 0, 0);
+    const code = jsQR(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+    if (!code || code.data === last) return;
+    last = code.data;
+    setTimeout(() => last = '', 4000);
+    const p = roster.people.find(p => p.token === code.data);
+    p ? mark(p) : say('QR code not recognised. Sync, or search by name.');
+  }, 300);
+};
+(async () => {
+  db = await open();
+  config = await run('kv', 'readonly', s => s.get('config')) || {};
+  roster = await run('kv', 'readonly', s => s.get('roster')) || roster;
+  queue = await run('queue', 'readonly', s => s.getAll());
+  $('date').value = new Date().toLocaleDateString('en-CA', {timeZone: 'Asia/Manila'});
+  $('setup').open = !config.url;
+  services(); state(); sync();
+  addEventListener('online', sync);
+  addEventListener('offline', state);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+})();
+</script>
+</body></html>
