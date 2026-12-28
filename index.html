@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#2b5752"><link rel="manifest" href="manifest.json"><title>HOG Scanner</title>
+<meta name="theme-color" content="#2b5752"><link rel="manifest" href="manifest.json"><title>HOG Scanner</title><link rel="icon" href="favicon.png">
 <style>
 body{margin:0 auto;max-width:640px;padding:16px;font-family:system-ui,sans-serif;background:#f4f0e8;color:#2a3236}
 input,select,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin:6px 0;border:1px solid #d8d1c3;border-radius:10px}
@@ -10,7 +10,7 @@ video{width:100%;border-radius:12px}
 #msg{font-size:1.4rem;font-weight:600;min-height:2em}
 [hidden]{display:none}
 </style></head><body>
-<h2>Hills of Glory Scanner</h2>
+<h2><img src="icon-192.png" alt="" width="48" height="48" style="vertical-align:middle;border-radius:10px"> Hills of Glory Scanner</h2>
 <p id="state"></p>
 <details id="setup"><summary>Device setup</summary>
   <input id="url" placeholder="Web app address ending in /exec"><input id="key" type="password" placeholder="Device key">
@@ -32,7 +32,7 @@ video{width:100%;border-radius:12px}
 <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let db, config = {}, roster = {people: [], services: []}, queue = [], syncing = false, last = '';
+let db, config = {}, roster = {people: [], services: []}, queue = [], syncing = false, last = '', synced = '';
 const open = () => new Promise((res, rej) => {
   const r = indexedDB.open('mams', 1);
   r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('queue', {keyPath: 'scanId'}); };
@@ -45,7 +45,7 @@ const run = (store, mode, fn) => new Promise((res, rej) => {
   t.onerror = () => rej(t.error);
 });
 const say = t => $('msg').textContent = t;
-const state = () => $('state').textContent = (navigator.onLine ? 'Online' : 'Offline') + ', ' + queue.length + ' waiting to sync, ' + roster.people.length + ' names';
+const state = () => $('state').textContent = (navigator.onLine ? 'Online' : 'Offline') + ', ' + queue.length + ' waiting to sync, ' + roster.people.length + ' names' + (synced ? ', last synced ' + synced : '');
 function services() {
   const b = $('branch').value;
   $('service').replaceChildren(...roster.services.filter(s => !s.branch || s.branch === 'Both' || s.branch === b).map(s => new Option(s.name)));
@@ -74,6 +74,7 @@ async function sync() {
     queue = await run('queue', 'readonly', s => s.getAll());
     roster = {people: d.people, services: d.services};
     await run('kv', 'readwrite', s => s.put(roster, 'roster'));
+    synced = new Date().toLocaleTimeString('en-PH', {hour: 'numeric', minute: '2-digit'});
     const chosen = $('service').value;
     services();
     if (chosen) $('service').value = chosen;
@@ -110,7 +111,7 @@ $('cam').onclick = async () => {
   catch (e) { return say('Camera not available: ' + e.message); }
   v.hidden = false; $('cam').hidden = true;
   await v.play();
-  setInterval(() => {
+  setInterval(async () => {
     if (!v.videoWidth) return;
     c.width = v.videoWidth; c.height = v.videoHeight;
     x.drawImage(v, 0, 0);
@@ -118,7 +119,9 @@ $('cam').onclick = async () => {
     if (!code || code.data === last) return;
     last = code.data;
     setTimeout(() => last = '', 4000);
-    const p = roster.people.find(p => p.token === code.data);
+    const find = () => roster.people.find(p => p.token === code.data);
+    let p = find();
+    if (!p && navigator.onLine) { say('Checking for new names…'); await sync(); p = find(); }
     p ? mark(p) : say('QR code not recognised. Sync, or search by name.');
   }, 300);
 };
@@ -131,6 +134,8 @@ $('cam').onclick = async () => {
   $('setup').open = !config.url;
   services(); state(); sync();
   addEventListener('online', sync);
+  setInterval(sync, 60000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
   addEventListener('offline', state);
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 })();
